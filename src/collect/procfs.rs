@@ -185,16 +185,16 @@ pub fn parse_mountinfo(s: &str) -> Vec<Mount> {
     let mut out = Vec::new();
     for line in s.lines() {
         let Some((left, right)) = line.split_once(" - ") else { continue };
-        let l: Vec<&str> = left.split(' ').collect();
-        let r: Vec<&str> = right.split(' ').collect();
-        if l.len() < 5 || r.len() < 2 {
-            continue;
-        }
+        // Stop before optional mount fields and potentially long option lists.
+        let mut l = left.split(' ');
+        let mut r = right.split(' ');
+        let (Some(dev), Some(path)) = (l.nth(2), l.nth(1)) else { continue };
+        let (Some(fstype), Some(source)) = (r.next(), r.next()) else { continue };
         out.push(Mount {
-            dev: l[2].to_string(),
-            mount_point: unescape_octal(l[4]),
-            fstype: r[0].to_string(),
-            source: unescape_octal(r[1]),
+            dev: dev.to_string(),
+            mount_point: unescape_octal(path),
+            fstype: fstype.to_string(),
+            source: unescape_octal(source),
         });
     }
     out

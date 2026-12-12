@@ -6,7 +6,7 @@
 - 直接读取 `/proc`，复用文件句柄和缓冲区，采集过程中几乎不分配内存；运行时为单线程 tokio。
 - 支持的架构：`amd64`、`arm64`、`armv7`、`386`、`riscv64`。
 
-> 当前为 **beta** 版本（`0.1.0-beta.5`）。
+> 当前源码版本为 `0.1.0`，后续使用 MAJOR.MINOR.PATCH 正式版本号。
 
 ## 安装
 
@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/CIXMEDTECH/Vespera-Agent/main/scrip
 
 | 安装脚本参数 | 说明 |
 |---|---|
-| `--version v0.1.0-beta.1` | 安装指定版本 |
+| `--version v0.1.0` | 安装指定版本 |
 | `--mirror https://ghfast.top/` | 通过加速前缀下载 GitHub 文件 |
 | `--uninstall` | 卸载 Agent |
 
@@ -113,7 +113,7 @@ cargo zigbuild --release --target x86_64-unknown-linux-musl
 ## 发布
 
 1. 修改 `Cargo.toml` 里的 `[workspace.package] version`。
-2. 推送对应的标签：`git tag v0.1.0-beta.1 && git push origin v0.1.0-beta.1`。
+2. 推送对应的标签：`git tag v0.1.0 && git push origin v0.1.0`。
 3. GitHub Actions 会校验版本号，构建 5 个架构的二进制，生成 `SHA256SUMS`，并发布 Release。带后缀的版本号会发布为预发布版本。
 
 `crates/vespera-proto` 是从面板仓库同步过来的副本，同步方法是运行 `scripts/sync-proto.sh`。
