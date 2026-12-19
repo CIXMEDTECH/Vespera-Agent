@@ -1,5 +1,6 @@
-//! Development stand-in for non-Linux hosts. Produces plausible synthetic data
-//! so the agent can be run against a local panel on macOS.
+//! Development stand-in for hosts without a real collector (macOS, BSD).
+//! Produces plausible synthetic data so the agent can be run against a local
+//! panel on macOS.
 
 use anyhow::Result;
 use vespera_proto::{BasicInfo, Report};

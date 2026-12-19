@@ -9,7 +9,7 @@ repository = "https://github.com/CIXMEDTECH/Vespera-Agent"
 
 [package]
 name = "vespera-agent"
-description = "Lightweight Linux monitoring agent for Vespera"
+description = "Lightweight Linux and Windows monitoring agent for Vespera"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -32,10 +32,29 @@ regex-lite = "0.1"
 fastrand = "2"
 libc = "0.2"
 sha2 = "0.10"
+
+# musl's allocator is slow; Windows' own heap is fine (and mimalloc's C build
+# fails there under zig with -Werror=date-time).
+[target.'cfg(not(windows))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 surge-ping = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
 
 [profile.release]
 opt-level = 3

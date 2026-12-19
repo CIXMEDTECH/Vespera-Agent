@@ -39,11 +39,12 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, arch: amd64 }
-          - { target: aarch64-unknown-linux-musl, arch: arm64 }
-          - { target: armv7-unknown-linux-musleabihf, arch: armv7 }
-          - { target: i686-unknown-linux-musl, arch: "386" }
-          - { target: riscv64gc-unknown-linux-musl, arch: riscv64 }
+          - { target: x86_64-unknown-linux-musl, os: linux, arch: amd64, ext: "" }
+          - { target: aarch64-unknown-linux-musl, os: linux, arch: arm64, ext: "" }
+          - { target: armv7-unknown-linux-musleabihf, os: linux, arch: armv7, ext: "" }
+          - { target: i686-unknown-linux-musl, os: linux, arch: "386", ext: "" }
+          - { target: riscv64gc-unknown-linux-musl, os: linux, arch: riscv64, ext: "" }
+          - { target: x86_64-pc-windows-gnu, os: windows, arch: amd64, ext: ".exe" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -67,10 +68,11 @@ jobs:
           export VESPERA_GIT_SHA="${VESPERA_GIT_SHA::7}"
           cargo zigbuild --release --target ${{ matrix.target }}
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/vespera-agent dist/vespera-agent-linux-${{ matrix.arch }}
+          cp target/${{ matrix.target }}/release/vespera-agent${{ matrix.ext }} \
+            dist/vespera-agent-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}
       - uses: actions/upload-artifact@v4
         with:
-          name: vespera-agent-linux-${{ matrix.arch }}
+          name: vespera-agent-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
 
   release:
@@ -84,8 +86,8 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: |
-          cp scripts/install.sh dist/install.sh
-          cd dist && sha256sum vespera-agent-linux-* install.sh > SHA256SUMS && cat SHA256SUMS
+          cp scripts/install.sh scripts/install.ps1 dist/
+          cd dist && sha256sum vespera-agent-* install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.version.outputs.version }}
@@ -96,4 +98,8 @@ jobs:
             Install or upgrade on a Linux server (the panel's **Install agent** dialog generates this for you):
             ```bash
             curl -fsSL https://raw.githubusercontent.com/CIXMEDTECH/Vespera-Agent/main/scripts/install.sh | sudo bash -s -- --version v${{ needs.version.outputs.version }} -e <panel-url> -t <token>
+            ```
+            Windows 10 / Server 2016 or newer, in an elevated PowerShell:
+            ```powershell
+            & ([scriptblock]::Create((irm https://raw.githubusercontent.com/CIXMEDTECH/Vespera-Agent/main/scripts/install.ps1))) -Version v${{ needs.version.outputs.version }} -Endpoint <panel-url> -Token <token>
             ```

@@ -5,11 +5,13 @@ mod config;
 mod conn;
 mod net;
 mod ping;
+#[cfg(windows)]
+mod service;
 mod ssh;
 mod update;
 
+use std::future::Future;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
@@ -17,23 +19,44 @@ use tokio::sync::{mpsc, watch};
 
 use crate::collect::{Collector, Filters};
 use crate::config::Config;
-use crate::net::Family;
 
+#[cfg(not(windows))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub const VERSION: &str = env!("VESPERA_AGENT_VERSION");
-const IP_REFRESH: Duration = Duration::from_secs(1800);
 
 fn main() -> Result<()> {
     update::init();
+    // A service gets its settings from the file install.ps1 wrote, not from a
+    // shell; load it before the arguments are parsed so env defaults apply.
+    #[cfg(windows)]
+    let as_service = std::env::args_os().skip(1).any(|a| a == "--service");
+    #[cfg(windows)]
+    if as_service {
+        service::load_env_file();
+    }
     let cfg = Config::parse();
     let level = cfg.log.parse().unwrap_or(tracing::Level::INFO);
-    tracing_subscriber::fmt().with_max_level(level).with_target(false).init();
-    tracing::info!("vespera-agent {VERSION} ({})", env!("VESPERA_GIT_SHA"));
+    let fmt = tracing_subscriber::fmt().with_max_level(level).with_target(false);
+    #[cfg(windows)]
+    let fmt = fmt.with_ansi(false);
+    #[cfg(windows)]
+    if as_service && let Some(file) = service::log_file() {
+        fmt.with_writer(std::sync::Mutex::new(file)).init();
+    } else {
+        fmt.init();
+    }
+    #[cfg(not(windows))]
+    fmt.init();
+    tracing::info!("vespera-agent {VERSION} ({}, {})", env!("VESPERA_GIT_SHA"), std::env::consts::OS);
 
+    #[cfg(windows)]
+    if cfg.service {
+        return service::run(cfg);
+    }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    rt.block_on(run(cfg))
+    rt.block_on(run(cfg, shutdown_signal()))
 }
 
 fn prepare_state_dir(dir: &PathBuf) -> PathBuf {
@@ -46,25 +69,21 @@ fn prepare_state_dir(dir: &PathBuf) -> PathBuf {
     fallback
 }
 
-async fn run(mut cfg: Config) -> Result<()> {
+/// Run the agent until `shutdown` resolves.
+pub async fn run(mut cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     cfg.state_dir = prepare_state_dir(&cfg.state_dir);
     let collector = Collector::new(Filters::from_config(&cfg))?;
 
     // Public IP detection, refreshed periodically.
     let (ip_tx, ips) = watch::channel((None, None));
-    if !cfg.no_ip_lookup {
-        tokio::spawn(async move {
-            loop {
-                let (v4, v6) = tokio::join!(collect::ip::lookup(Family::V4), collect::ip::lookup(Family::V6));
-                tracing::debug!(?v4, ?v6, "public ip");
-                ip_tx.send_if_modified(|cur| {
-                    let changed = *cur != (v4.clone(), v6.clone());
-                    *cur = (v4, v6);
-                    changed
-                });
-                tokio::time::sleep(IP_REFRESH).await;
-            }
-        });
+    let ip_opts = collect::ip::Options {
+        skip_v4: cfg.ipv4.is_some(),
+        skip_v6: cfg.ipv6.is_some(),
+        from_nic: cfg.ip_from_nic,
+        filters: Filters::from_config(&cfg),
+    };
+    if !cfg.no_ip_lookup && !(ip_opts.skip_v4 && ip_opts.skip_v6) {
+        tokio::spawn(collect::ip::run(ip_opts, ip_tx));
     }
 
     let (tasks_tx, tasks_rx) = watch::channel(Vec::new());
@@ -94,7 +113,7 @@ async fn run(mut cfg: Config) -> Result<()> {
     };
     tokio::select! {
         _ = agent.run() => {}
-        _ = shutdown_signal() => tracing::info!("shutting down"),
+        _ = shutdown => tracing::info!("shutting down"),
     }
     Ok(())
 }
@@ -109,6 +128,21 @@ async fn shutdown_signal() {
             _ = term.recv() => {}
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+        let (mut brk, mut close, mut shut) = (
+            ctrl_break().expect("signal handler"),
+            ctrl_close().expect("signal handler"),
+            ctrl_shutdown().expect("signal handler"),
+        );
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = brk.recv() => {}
+            _ = close.recv() => {}
+            _ = shut.recv() => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = tokio::signal::ctrl_c().await;
 }

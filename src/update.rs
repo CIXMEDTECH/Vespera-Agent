@@ -1,5 +1,10 @@
 //! Self-update: download the release binary named in an [`UpgradeOrder`],
-//! verify its SHA-256, atomically replace the running executable and re-exec.
+//! verify its SHA-256, replace the running executable and restart.
+//!
+//! Linux replaces the file with an atomic rename and re-execs in place.
+//! Windows cannot overwrite a running executable but can rename it, so the
+//! old file is moved aside to `<exe>.old` (deleted on the next start) and the
+//! process exits for the service manager to start the new one.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -13,7 +18,9 @@ use crate::net::http;
 const MAX_BINARY: usize = 64 << 20;
 
 /// Release asset name for this build, or `None` where self-update is unsupported.
-pub const ASSET: Option<&str> = if !cfg!(target_os = "linux") {
+pub const ASSET: Option<&str> = if cfg!(windows) {
+    if cfg!(target_arch = "x86_64") { Some("vespera-agent-windows-amd64.exe") } else { None }
+} else if !cfg!(target_os = "linux") {
     None
 } else if cfg!(target_arch = "x86_64") {
     Some("vespera-agent-linux-amd64")
@@ -29,12 +36,28 @@ pub const ASSET: Option<&str> = if !cfg!(target_os = "linux") {
     None
 };
 
+/// File signature of an executable for this platform: PE on Windows, ELF elsewhere.
+const MAGIC: &[u8] = if cfg!(windows) { b"MZ" as &[u8] } else { b"\x7fELF" };
+const FORMAT: &str = if cfg!(windows) { "a Windows" } else { "an ELF" };
+
 static EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Remember the executable path at startup. After the file is replaced,
 /// `/proc/self/exe` would point at a "(deleted)" path.
 pub fn init() {
-    EXE.get_or_init(|| std::env::current_exe().ok());
+    let exe = EXE.get_or_init(|| std::env::current_exe().ok());
+    // The binary a previous update moved aside; it is no longer running.
+    if cfg!(windows)
+        && let Some(exe) = exe
+    {
+        let _ = std::fs::remove_file(old_path(exe));
+    }
+}
+
+fn old_path(exe: &Path) -> PathBuf {
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
+    name.push(".old");
+    exe.with_file_name(name)
 }
 
 fn exe() -> Result<PathBuf, String> {
@@ -64,8 +87,8 @@ pub fn install(bytes: &[u8], sha256_hex: &str, exe: &Path) -> Result<(), String>
     if !actual.eq_ignore_ascii_case(sha256_hex.trim()) {
         return Err(format!("checksum mismatch: expected {sha256_hex}, got {actual}"));
     }
-    if !bytes.starts_with(b"\x7fELF") {
-        return Err("downloaded file is not an ELF executable".into());
+    if !bytes.starts_with(MAGIC) {
+        return Err(format!("downloaded file is not {FORMAT} executable"));
     }
     let dir = exe.parent().ok_or("executable has no parent directory")?;
     let tmp = dir.join(".vespera-agent.new");
@@ -82,7 +105,7 @@ pub fn install(bytes: &[u8], sha256_hex: &str, exe: &Path) -> Result<(), String>
         // empty or partial binary in place of the old one.
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, exe)?;
+        replace(&tmp, exe)?;
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
@@ -95,6 +118,25 @@ pub fn install(bytes: &[u8], sha256_hex: &str, exe: &Path) -> Result<(), String>
         } else {
             format!("install: {e}")
         }
+    })
+}
+
+#[cfg(not(windows))]
+fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
+    std::fs::rename(new, exe)
+}
+
+/// Move the running executable aside, then put the new one in its place,
+/// moving the old one back if that fails.
+#[cfg(windows)]
+fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
+    let old = old_path(exe);
+    let _ = std::fs::remove_file(&old);
+    if exe.exists() {
+        std::fs::rename(exe, &old)?;
+    }
+    std::fs::rename(new, exe).inspect_err(|_| {
+        let _ = std::fs::rename(&old, exe);
     })
 }
 
@@ -115,7 +157,25 @@ pub fn restart() -> String {
     }
 }
 
-#[cfg(not(unix))]
+/// As a service: exit without telling the service manager, whose recovery
+/// action restarts the service from the new file. In a console: start the new
+/// binary with the same arguments, then exit. Only returns on failure.
+#[cfg(windows)]
+pub fn restart() -> String {
+    if crate::service::is_service() {
+        tracing::info!("exiting for the service manager to start the new version");
+        std::process::exit(1);
+    }
+    match exe() {
+        Ok(path) => match std::process::Command::new(path).args(std::env::args_os().skip(1)).spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(e) => format!("restart failed: {e}"),
+        },
+        Err(e) => e,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn restart() -> String {
     "restart not supported on this platform".into()
 }
@@ -140,7 +200,7 @@ mod tests {
         let d = tmp("ok");
         let exe = d.join("vespera-agent");
         std::fs::write(&exe, b"old").unwrap();
-        let new = b"\x7fELF-new-binary".to_vec();
+        let new = [MAGIC, b"-new-binary"].concat();
         let sum = hex(&Sha256::digest(&new));
         install(&new, &sum.to_uppercase(), &exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), new);
@@ -157,10 +217,10 @@ mod tests {
         let d = tmp("bad");
         let exe = d.join("vespera-agent");
         std::fs::write(&exe, b"old").unwrap();
-        let new = b"\x7fELF-new".to_vec();
+        let new = [MAGIC, b"-new"].concat();
         assert!(install(&new, &"0".repeat(64), &exe).unwrap_err().contains("checksum mismatch"));
         let html = b"<html>blocked</html>".to_vec();
-        assert!(install(&html, &hex(&Sha256::digest(&html)), &exe).unwrap_err().contains("ELF"));
+        assert!(install(&html, &hex(&Sha256::digest(&html)), &exe).unwrap_err().contains("executable"));
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
     }
 }

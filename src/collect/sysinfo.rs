@@ -25,9 +25,15 @@ pub fn parse_cpu_name(cpuinfo: &str) -> Option<String> {
 }
 
 pub fn cpu_cores() -> u32 {
-    // SAFETY: sysconf is always safe to call.
-    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-    if n > 0 { n as u32 } else { std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1) }
+    #[cfg(unix)]
+    {
+        // SAFETY: sysconf is always safe to call.
+        let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+        if n > 0 {
+            return n as u32;
+        }
+    }
+    std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1)
 }
 
 pub fn os_name() -> String {
@@ -91,7 +97,7 @@ pub fn virtualization() -> String {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn cpuid_hypervisor() -> Option<String> {
+pub fn cpuid_hypervisor() -> Option<String> {
     use std::arch::x86_64::__cpuid;
     let leaf1 = __cpuid(1);
     if leaf1.ecx & (1 << 31) == 0 {
@@ -121,8 +127,41 @@ fn cpuid_hypervisor() -> Option<String> {
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-fn cpuid_hypervisor() -> Option<String> {
+pub fn cpuid_hypervisor() -> Option<String> {
     None
+}
+
+/// Display name of a Windows release from the registry's `ProductName`,
+/// `DisplayVersion` and `CurrentBuildNumber`. Windows 11 still says
+/// "Windows 10" in `ProductName`; build 22000 is where 11 starts.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_os_name(product: &str, display_version: Option<&str>, build: u32) -> String {
+    let product = product.trim();
+    let mut name = if product.is_empty() { "Windows".to_string() } else { product.to_string() };
+    if build >= 22000
+        && let Some(rest) = name.strip_prefix("Windows 10")
+    {
+        name = format!("Windows 11{rest}");
+    }
+    match display_version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => format!("{name} {v}"),
+        None => name,
+    }
+}
+
+/// Virtualization on Windows. With Hyper-V or virtualization-based security
+/// enabled, a physical host also sees the "Microsoft Hv" hypervisor from
+/// CPUID; only a guest has firmware that calls itself a virtual machine.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_virtualization(cpuid: Option<String>, bios_vendor: &str, bios_product: &str) -> String {
+    match cpuid.as_deref() {
+        None => "none".into(),
+        Some("microsoft") => {
+            let guest = bios_product.contains("Virtual Machine") || bios_vendor.contains("Xen");
+            if guest { "microsoft".into() } else { "none".into() }
+        }
+        Some(v) => v.into(),
+    }
 }
 
 #[cfg(test)]
@@ -146,5 +185,29 @@ mod tests {
             Some("Ubuntu 24.04.1 LTS")
         );
         assert_eq!(parse_os_release("NAME=Alpine\n").as_deref(), Some("Alpine"));
+    }
+
+    #[test]
+    fn windows_names() {
+        assert_eq!(windows_os_name("Windows 10 Pro", Some("23H2"), 22631), "Windows 11 Pro 23H2");
+        assert_eq!(windows_os_name("Windows 10 Pro", Some("22H2"), 19045), "Windows 10 Pro 22H2");
+        assert_eq!(
+            windows_os_name("Windows Server 2022 Datacenter", Some("21H2"), 20348),
+            "Windows Server 2022 Datacenter 21H2"
+        );
+        assert_eq!(windows_os_name("Windows Server 2016 Standard", None, 14393), "Windows Server 2016 Standard");
+        assert_eq!(windows_os_name("", None, 0), "Windows");
+    }
+
+    #[test]
+    fn windows_virt() {
+        assert_eq!(windows_virtualization(None, "", ""), "none");
+        // Hyper-V guest (Azure, local Hyper-V) vs a physical host with VBS on.
+        assert_eq!(
+            windows_virtualization(Some("microsoft".into()), "Microsoft Corporation", "Virtual Machine"),
+            "microsoft"
+        );
+        assert_eq!(windows_virtualization(Some("microsoft".into()), "Dell Inc.", "OptiPlex 7090"), "none");
+        assert_eq!(windows_virtualization(Some("kvm".into()), "QEMU", "Standard PC"), "kvm");
     }
 }

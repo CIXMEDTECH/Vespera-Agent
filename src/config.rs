@@ -47,7 +47,7 @@ pub struct Config {
     pub disable_auto_update: bool,
 
     /// Directory for persistent agent state (SSH queue, log cursors)
-    #[arg(long, env = "VESPERA_STATE_DIR", default_value = "/var/lib/vespera-agent")]
+    #[arg(long, env = "VESPERA_STATE_DIR", default_value_os_t = default_state_dir())]
     pub state_dir: PathBuf,
 
     /// Report this IPv4 instead of detecting it
@@ -62,9 +62,31 @@ pub struct Config {
     #[arg(long, env = "VESPERA_NO_IP_LOOKUP")]
     pub no_ip_lookup: bool,
 
+    /// Prefer a public address configured on a local NIC over asking the
+    /// internet (for hosts whose outbound traffic leaves through WARP or a proxy)
+    #[arg(long, env = "VESPERA_IP_FROM_NIC")]
+    pub ip_from_nic: bool,
+
     /// Log level: error | warn | info | debug | trace
     #[arg(long, env = "VESPERA_LOG", default_value = "info")]
     pub log: String,
+
+    /// Run under the Windows service control manager (set by install.ps1)
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    pub service: bool,
+}
+
+#[cfg(not(windows))]
+fn default_state_dir() -> PathBuf {
+    PathBuf::from("/var/lib/vespera-agent")
+}
+
+/// `%ProgramData%\vespera-agent`.
+#[cfg(windows)]
+pub fn default_state_dir() -> PathBuf {
+    let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    base.join("vespera-agent")
 }
 
 impl Config {
@@ -86,6 +108,25 @@ impl Config {
         };
         format!("{base}{}", vespera_proto::AGENT_WS_PATH)
     }
+}
+
+/// `KEY=VALUE` lines of an env file (as written by the installers): blank
+/// lines and `#` comments are skipped, one pair of surrounding quotes is removed.
+/// A UTF-8 byte order mark (Windows PowerShell may write one) is ignored.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn parse_env_file(s: &str) -> Vec<(String, String)> {
+    s.trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| {
+            let v = v.trim();
+            let v = ['"', '\''].iter().find_map(|q| v.strip_prefix(*q).and_then(|r| r.strip_suffix(*q))).unwrap_or(v);
+            (k.trim().to_string(), v.to_string())
+        })
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
 }
 
 /// Minimal glob matcher supporting `*` and `?`.
@@ -138,5 +179,18 @@ mod tests {
         assert_eq!(c.ws_url(), "ws://1.2.3.4:25880/api/agent/ws");
         c.endpoint = "a.b".into();
         assert_eq!(c.ws_url(), "wss://a.b/api/agent/ws");
+    }
+
+    #[test]
+    fn env_file() {
+        let s = "\u{feff}# comment\n\nVESPERA_ENDPOINT=\"https://a.b\"\r\nVESPERA_TOKEN='x=y'\nVESPERA_LOG = debug\nbogus\n=v\n";
+        assert_eq!(
+            parse_env_file(s),
+            vec![
+                ("VESPERA_ENDPOINT".into(), "https://a.b".into()),
+                ("VESPERA_TOKEN".into(), "x=y".into()),
+                ("VESPERA_LOG".into(), "debug".into()),
+            ]
+        );
     }
 }

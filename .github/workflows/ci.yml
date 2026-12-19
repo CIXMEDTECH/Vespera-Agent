@@ -49,3 +49,40 @@ jobs:
           file "$f"
           ls -l "$f"
           "$f" --version
+
+  windows:
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Install zig and cargo-zigbuild
+        run: |
+          uv venv "$RUNNER_TEMP/zig"
+          uv pip install --python "$RUNNER_TEMP/zig" ziglang==0.17.0 cargo-zigbuild
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      # Clippy has no zig integration: point the cc crate at zig for this target,
+      # dropping the rustc-style --target it passes, which zig cannot parse.
+      - name: Clippy (Windows target)
+        run: |
+          mkdir -p "$RUNNER_TEMP/zigcc"
+          printf '%s\n' '#!/bin/sh' \
+            'for a in "$@"; do shift; case "$a" in --target=*) ;; *) set -- "$@" "$a" ;; esac; done' \
+            'exec zig cc -target x86_64-windows-gnu "$@"' > "$RUNNER_TEMP/zigcc/cc"
+          printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > "$RUNNER_TEMP/zigcc/ar"
+          chmod +x "$RUNNER_TEMP/zigcc/cc" "$RUNNER_TEMP/zigcc/ar"
+          CC_x86_64_pc_windows_gnu="$RUNNER_TEMP/zigcc/cc" AR_x86_64_pc_windows_gnu="$RUNNER_TEMP/zigcc/ar" \
+            cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+      - run: cargo zigbuild --release --target x86_64-pc-windows-gnu
+      - name: Binary is a Windows executable
+        run: |
+          f=target/x86_64-pc-windows-gnu/release/vespera-agent.exe
+          file "$f" | grep -q "PE32+ executable"
+          ls -l "$f"

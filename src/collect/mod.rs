@@ -7,9 +7,14 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::Collector;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub mod windows;
+#[cfg(windows)]
+pub use windows::Collector;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod stub;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use stub::Collector;
 
 use crate::config::{Config, glob_match};

@@ -5,7 +5,7 @@
 #     | sudo bash -s -- -e https://status.example.com -t <token>
 #
 # Installer options (everything else is passed to the agent):
-#   --version <tag>     install a specific release, e.g. v0.1.0-beta.1 (default: newest, including pre-releases)
+#   --version <tag>     install a specific release, e.g. v0.1.0 (default: the latest release)
 #   --mirror <prefix>   GitHub download proxy prefix, e.g. https://ghfast.top/
 #   --uninstall         stop and remove the agent (service, binary, config, state, logs)
 #
@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || die "please run as root (e.g. with sudo)"
-[ "$(uname -s)" = "Linux" ] || die "only Linux is supported"
+[ "$(uname -s)" = "Linux" ] || die "only Linux is supported (on Windows use scripts/install.ps1)"
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
@@ -122,10 +122,9 @@ fi
 
 if [ -z "$VERSION" ]; then
   info "Looking up the latest release"
-  # /releases (not /releases/latest) so pre-releases such as betas are included.
-  VERSION=$(fetch_stdout "https://api.github.com/repos/${REPO}/releases?per_page=1" 2>/dev/null \
+  VERSION=$(fetch_stdout "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
     | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/') || true
-  [ -n "$VERSION" ] || die "could not query GitHub releases; pass --version <tag> (e.g. --version v0.1.0-beta.1)"
+  [ -n "$VERSION" ] || die "could not query GitHub releases; pass --version <tag> (e.g. --version v0.1.0)"
 fi
 case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
 

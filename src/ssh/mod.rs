@@ -56,6 +56,12 @@ fn pick_source(spec: &str) -> Option<Source> {
 
 /// Start SSH monitoring. Returns `None` when no log source could be found.
 pub fn spawn(spec: &str, state_dir: &Path, fail_tx: mpsc::Sender<SshFailSummary>) -> Option<Arc<SshShared>> {
+    // Windows OpenSSH logs to the event log, which is not read yet; a syslog
+    // style file can still be named with `--ssh-source file:<path>`.
+    if cfg!(windows) && matches!(spec, "auto" | "") {
+        tracing::info!("ssh monitor: not available on Windows, SSH monitoring disabled");
+        return None;
+    }
     let Some(source) = pick_source(spec) else {
         tracing::warn!(spec, "ssh monitor: no usable sshd log source found, SSH monitoring disabled");
         return None;
